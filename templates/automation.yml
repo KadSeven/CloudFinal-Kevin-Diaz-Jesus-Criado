@@ -1,0 +1,204 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Stack 6 - Automatizacion y Escalabilidad Programada (Kevin Diaz - Jesus Criado).
+  2 acciones programadas de incremento, 2 de reduccion, version 2 del
+  Launch Template y actualizacion del ASG para usar la nueva version.
+
+Parameters:
+  ALBASGStackName:
+    Type: String
+    Default: ALB-ASG-Kevin-Diaz-Jesus-Criado
+  S3StackName:
+    Type: String
+    Default: S3-Kevin-Diaz-Jesus-Criado
+
+Resources:
+  # ================= ACCIONES PROGRAMADAS =================
+  # Cron en UTC. Se repiten cada hora para poder ver la actividad del ASG.
+  ScaleUp1:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName:
+        Fn::ImportValue: !Sub "${ALBASGStackName}-ASGName"
+      Recurrence: "0 * * * *"        # minuto 00 -> 3 instancias (incremento)
+      DesiredCapacity: 3
+
+  ScaleDown1:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName:
+        Fn::ImportValue: !Sub "${ALBASGStackName}-ASGName"
+      Recurrence: "15 * * * *"       # minuto 15 -> 2 instancias (reduccion)
+      DesiredCapacity: 2
+
+  ScaleUp2:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName:
+        Fn::ImportValue: !Sub "${ALBASGStackName}-ASGName"
+      Recurrence: "30 * * * *"       # minuto 30 -> 4 instancias (incremento)
+      DesiredCapacity: 4
+
+  ScaleDown2:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName:
+        Fn::ImportValue: !Sub "${ALBASGStackName}-ASGName"
+      Recurrence: "45 * * * *"       # minuto 45 -> 2 instancias (reduccion)
+      DesiredCapacity: 2
+
+  # ================= LAUNCH TEMPLATE VERSION 2 =================
+  # CloudFormation no tiene un recurso para crear una nueva version de un
+  # Launch Template de otro stack. Se usa un Custom Resource (Lambda) que:
+  #  1) crea la version 2 a partir de la version 1 con un UserData nuevo,
+  #  2) actualiza el ASG para usar la version 2,
+  #  3) inicia un Instance Refresh para reemplazar las instancias.
+  LTUpdaterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: Role-LTUpdater-Kevin-Diaz-Jesus-Criado
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LTUpdaterPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:CreateLaunchTemplateVersion
+                  - ec2:DescribeLaunchTemplates
+                  - ec2:DescribeLaunchTemplateVersions
+                  - ec2:RunInstances
+                  - ec2:CreateTags
+                  - autoscaling:UpdateAutoScalingGroup
+                  - autoscaling:StartInstanceRefresh
+                  - autoscaling:DescribeAutoScalingGroups
+                  - iam:PassRole
+                Resource: "*"
+
+  LTUpdaterFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: LTUpdater-Kevin-Diaz-Jesus-Criado
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 120
+      Role: !GetAtt LTUpdaterRole.Arn
+      Code:
+        ZipFile: |
+          import base64
+          import boto3
+          import cfnresponse
+
+          ec2 = boto3.client("ec2")
+          asg = boto3.client("autoscaling")
+
+          def handler(event, context):
+              data = {}
+              try:
+                  if event["RequestType"] in ("Create", "Update"):
+                      p = event["ResourceProperties"]
+                      lt_id = p["LaunchTemplateId"]
+                      user_data = base64.b64encode(p["UserData"].encode()).decode()
+                      new = ec2.create_launch_template_version(
+                          LaunchTemplateId=lt_id,
+                          SourceVersion="1",
+                          VersionDescription="v2 - Actualizacion controlada",
+                          LaunchTemplateData={
+                              "UserData": user_data,
+                              "TagSpecifications": [{
+                                  "ResourceType": "instance",
+                                  "Tags": [
+                                      {"Key": "Name", "Value": "ASG-Instance-Kevin-Diaz-Jesus-Criado"},
+                                      {"Key": "AppVersion", "Value": "v2"},
+                                  ],
+                              }],
+                          },
+                      )
+                      version = str(new["LaunchTemplateVersion"]["VersionNumber"])
+                      asg.update_auto_scaling_group(
+                          AutoScalingGroupName=p["ASGName"],
+                          LaunchTemplate={"LaunchTemplateId": lt_id, "Version": version},
+                      )
+                      asg.start_instance_refresh(
+                          AutoScalingGroupName=p["ASGName"],
+                          Preferences={"MinHealthyPercentage": 50, "InstanceWarmup": 120},
+                      )
+                      data["Version"] = version
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, data,
+                                   physicalResourceId=event.get("PhysicalResourceId", "lt-v2-kevin-jesus"))
+              except Exception as e:
+                  print("ERROR:", e)
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {"Error": str(e)},
+                                   physicalResourceId=event.get("PhysicalResourceId", "lt-v2-kevin-jesus"))
+
+  LaunchTemplateVersion2:
+    Type: Custom::LaunchTemplateVersion
+    Properties:
+      ServiceToken: !GetAtt LTUpdaterFunction.Arn
+      Revision: "2"
+      LaunchTemplateId:
+        Fn::ImportValue: !Sub "${ALBASGStackName}-LaunchTemplateId"
+      ASGName:
+        Fn::ImportValue: !Sub "${ALBASGStackName}-ASGName"
+      UserData: !Sub
+        - |
+          #!/bin/bash
+          export AWS_DEFAULT_REGION=${AWS::Region}
+          BUCKET="${BucketName}"
+          VERSION="v2"
+          LOG=/var/log/deploy-app.log
+          exec > >(tee -a $LOG) 2>&1
+          echo "===== INICIO ASG ($VERSION): $(date '+%Y-%m-%d %H:%M:%S') ====="
+          dnf install -y httpd unzip
+          systemctl enable --now httpd
+          TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+          md() { curl -s -H "X-aws-ec2-metadata-token: $TOKEN" "http://169.254.169.254/latest/meta-data/$1"; }
+          INSTANCE_ID=$(md instance-id)
+          PRIVATE_IP=$(md local-ipv4)
+          AZ=$(md placement/availability-zone)
+          aws s3 cp "s3://$BUCKET/app/app.zip" /tmp/app.zip
+          unzip -o /tmp/app.zip -d /var/www/html
+          cat > /var/www/html/status.html <<EOF
+          <!DOCTYPE html>
+          <html lang="es"><head><meta charset="utf-8"><title>Status ASG v2</title></head>
+          <body style="font-family:sans-serif;background:#eef6ff">
+          <h1>Instancia del Auto Scaling Group - VERSION 2</h1>
+          <ul>
+            <li><b>Instance ID:</b> $INSTANCE_ID</li>
+            <li><b>Fecha:</b> $(date '+%Y-%m-%d %H:%M:%S %Z')</li>
+            <li><b>IP privada:</b> $PRIVATE_IP</li>
+            <li><b>Zona de disponibilidad:</b> $AZ</li>
+            <li><b>Version del Launch Template:</b> $VERSION</li>
+          </ul>
+          </body></html>
+          EOF
+          echo "Instance ID: $INSTANCE_ID | IP privada: $PRIVATE_IP | AZ: $AZ"
+          echo "===== FIN ASG: $(date '+%Y-%m-%d %H:%M:%S') ====="
+          FECHA=$(date +%Y%m%d-%H%M%S)
+          aws s3 cp $LOG "s3://$BUCKET/logs/deploy/asg-$VERSION-$INSTANCE_ID-$FECHA.log"
+          systemctl status httpd --no-pager > /tmp/debug.log 2>&1
+          aws s3 cp /tmp/debug.log "s3://$BUCKET/logs/debug/asg-$VERSION-$INSTANCE_ID-$FECHA.log"
+        - BucketName:
+            Fn::ImportValue: !Sub "${S3StackName}-BucketName"
+
+Outputs:
+  ScaleUp1Name:
+    Value: !Ref ScaleUp1
+  ScaleDown1Name:
+    Value: !Ref ScaleDown1
+  ScaleUp2Name:
+    Value: !Ref ScaleUp2
+  ScaleDown2Name:
+    Value: !Ref ScaleDown2
+  LaunchTemplateVersion2:
+    Description: Numero de la nueva version del Launch Template usada por el ASG
+    Value: !GetAtt LaunchTemplateVersion2.Version

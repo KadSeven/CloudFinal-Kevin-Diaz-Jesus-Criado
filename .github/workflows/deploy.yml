@@ -1,0 +1,120 @@
+name: Deploy
+
+# Solo se ejecuta con push a main (despues del merge develop -> main).
+# workflow_dispatch permite relanzarlo a mano, pero el environment
+# "production" solo acepta la rama main, asi que desde otra rama falla.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Evita que deploy y destroy corran al mismo tiempo
+concurrency:
+  group: aws-infra
+  cancel-in-progress: false
+
+env:
+  NOMBRE: Kevin-Diaz-Jesus-Criado
+  BUCKET_NAME: s3-kevin-diaz-jesus-criado-0192193-0192195
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    environment: production
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciales de AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Obtener VPC y subredes por defecto
+        run: |
+          VPC_ID=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true \
+            --query 'Vpcs[0].VpcId' --output text)
+          SUBNETS=$(aws ec2 describe-subnets \
+            --filters Name=vpc-id,Values=$VPC_ID Name=default-for-az,Values=true \
+            --query "Subnets[?AvailabilityZone!='us-east-1e'].SubnetId" --output text | tr '\t' ',')
+          SUBNET_EC2=$(echo $SUBNETS | cut -d',' -f1)
+          echo "VPC_ID=$VPC_ID"         >> $GITHUB_ENV
+          echo "SUBNETS=$SUBNETS"       >> $GITHUB_ENV
+          echo "SUBNET_EC2=$SUBNET_EC2" >> $GITHUB_ENV
+          echo "VPC: $VPC_ID | Subredes: $SUBNETS"
+
+      # ---------- Stack 1: S3 ----------
+      - name: Deploy S3 Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name S3-${NOMBRE} \
+            --template-file templates/s3.yml \
+            --parameter-overrides BucketName=${BUCKET_NAME} \
+            --no-fail-on-empty-changeset
+
+      - name: Subir aplicacion web y crear carpetas de logs
+        run: |
+          cd app && zip -r ../app.zip . && cd ..
+          aws s3 cp app.zip s3://${BUCKET_NAME}/app/app.zip
+          aws s3api put-object --bucket ${BUCKET_NAME} --key logs/deploy/
+          aws s3api put-object --bucket ${BUCKET_NAME} --key logs/debug/
+          aws s3 ls s3://${BUCKET_NAME} --recursive
+
+      # ---------- Stack 2: IAM ----------
+      - name: Deploy IAM Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name IAM-${NOMBRE} \
+            --template-file templates/iam.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset
+
+      # ---------- Stack 3: Security Groups ----------
+      - name: Deploy Security Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name SecurityGroups-${NOMBRE} \
+            --template-file templates/security.yml \
+            --parameter-overrides VpcId=${VPC_ID} \
+            --no-fail-on-empty-changeset
+
+      # ---------- Stack 4: EC2 estatica ----------
+      - name: Deploy EC2 Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name EC2-${NOMBRE} \
+            --template-file templates/ec2.yml \
+            --parameter-overrides SubnetId=${SUBNET_EC2} \
+            --no-fail-on-empty-changeset
+
+      # ---------- Stack 5: ALB + ASG ----------
+      - name: Deploy ALB-ASG Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name ALB-ASG-${NOMBRE} \
+            --template-file templates/alb-asg.yml \
+            --parameter-overrides VpcId=${VPC_ID} Subnets=${SUBNETS} \
+            --no-fail-on-empty-changeset
+
+      # ---------- Stack 6: Automatizacion ----------
+      - name: Deploy Automation Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name Automation-${NOMBRE} \
+            --template-file templates/automation.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset
+
+      - name: Mostrar Outputs de los stacks
+        if: always()
+        run: |
+          for S in S3 IAM SecurityGroups EC2 ALB-ASG Automation; do
+            echo "===== $S-${NOMBRE} ====="
+            aws cloudformation describe-stacks --stack-name $S-${NOMBRE} \
+              --query 'Stacks[0].Outputs' --output table 2>/dev/null || echo "(no existe)"
+          done

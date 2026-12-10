@@ -1,0 +1,70 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stack 4 - EC2 estatica con Elastic IP
+
+Parameters:
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  ElasticIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetId
+      IamInstanceProfile: !ImportValue IAM-Kevin-Diaz-Jesus-Criado-InstanceProfile
+      SecurityGroupIds:
+        - !ImportValue SecurityGroups-Kevin-Diaz-Jesus-Criado-EC2SG
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Web"
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            exec > >(tee /var/log/deploy.log) 2>&1
+            set -x
+            meta() {
+              T=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+              curl -s -H "X-aws-ec2-metadata-token: $T" http://169.254.169.254/latest/meta-data/$1
+            }
+            # Esperar a que la Elastic IP quede asociada
+            for i in $(seq 60); do [ "$(meta public-ipv4)" = "${ElasticIP}" ] && break; sleep 5; done
+            dnf install -y httpd unzip
+            for i in $(seq 30); do aws s3 cp s3://${Bucket}/app/app.zip /tmp/app.zip && break; sleep 10; done
+            unzip -o /tmp/app.zip -d /var/www/html
+            systemctl enable --now httpd
+
+            ID=$(meta instance-id)
+            INFO="Instance ID: $ID
+            Fecha: $(date)
+            IP publica: $(meta public-ipv4)
+            IP privada: $(meta local-ipv4)"
+            echo "<h1>Estado del despliegue</h1><pre>$INFO</pre>" > /var/www/html/status.html
+            echo "$INFO"
+            { echo "$INFO"; systemctl status httpd --no-pager; ls -l /var/www/html; } > /tmp/debug.log
+            aws s3 cp /var/log/deploy.log s3://${Bucket}/logs/deploy/$ID.log
+            aws s3 cp /tmp/debug.log s3://${Bucket}/logs/debug/$ID.log
+          - Bucket: !ImportValue S3-Kevin-Diaz-Jesus-Criado-BucketName
+
+  EIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIP.AllocationId
+      InstanceId: !Ref Instance
+
+Outputs:
+  InstanceId:
+    Value: !Ref Instance
+  ElasticIP:
+    Value: !Ref ElasticIP
+  WebsiteURL:
+    Value: !Sub "http://${ElasticIP}"
