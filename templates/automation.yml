@@ -1,0 +1,40 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stack 6 - Escalado programado (cron en UTC)
+
+Resources:
+  ScaleUp1:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue ALB-ASG-Kevin-Diaz-Jesus-Criado-ASGName
+      Recurrence: "0 * * * *"
+      DesiredCapacity: 3
+  ScaleDown1:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue ALB-ASG-Kevin-Diaz-Jesus-Criado-ASGName
+      Recurrence: "15 * * * *"
+      DesiredCapacity: 2
+  ScaleUp2:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue ALB-ASG-Kevin-Diaz-Jesus-Criado-ASGName
+      Recurrence: "30 * * * *"
+      DesiredCapacity: 4
+  ScaleDown2:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue ALB-ASG-Kevin-Diaz-Jesus-Criado-ASGName
+      Recurrence: "45 * * * *"
+      DesiredCapacity: 2
+
+Outputs:
+  ScaleUp1Name:
+    Value: !Ref ScaleUp1
+  ScaleDown1Name:
+    Value: !Ref ScaleDown1
+  ScaleUp2Name:
+    Value: !Ref ScaleUp2
+  ScaleDown2Name:
+    Value: !Ref ScaleDown2
+  LaunchTemplateId:
+    Value: !ImportValue ALB-ASG-Kevin-Diaz-Jesus-Criado-LaunchTemplateId
