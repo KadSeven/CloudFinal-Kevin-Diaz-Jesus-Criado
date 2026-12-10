@@ -1,0 +1,62 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Stack 1 - S3 Storage (Kevin Diaz - Jesus Criado).
+  Bucket privado para la aplicacion web (app/) y los logs
+  del despliegue (logs/deploy/ y logs/debug/).
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: Nombre unico del bucket (minusculas, numeros y guiones)
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$"
+
+Resources:
+  AppBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    Properties:
+      BucketName: !Ref BucketName
+      # Bloquea TODO acceso publico: el bucket es privado
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      # Cifrado de los objetos en reposo
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Name
+          Value: S3-Kevin-Diaz-Jesus-Criado
+        - Key: Proyecto
+          Value: ExamenFinal-CloudComputing
+
+Outputs:
+  BucketName:
+    Description: Nombre del bucket S3
+    Value: !Ref AppBucket
+    Export:
+      Name: !Sub "${AWS::StackName}-BucketName"
+
+  BucketArn:
+    Description: ARN del bucket S3
+    Value: !GetAtt AppBucket.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-BucketArn"
+
+  AppPath:
+    Description: Ruta donde se guarda el .zip de la aplicacion
+    Value: !Sub "s3://${AppBucket}/app/"
+
+  LogsDeployPath:
+    Description: Ruta de los logs de despliegue
+    Value: !Sub "s3://${AppBucket}/logs/deploy/"
+
+  LogsDebugPath:
+    Description: Ruta de los logs de depuracion
+    Value: !Sub "s3://${AppBucket}/logs/debug/"
