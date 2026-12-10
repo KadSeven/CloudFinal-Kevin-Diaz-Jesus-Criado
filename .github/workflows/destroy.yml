@@ -1,0 +1,51 @@
+name: Destroy
+
+on:
+  workflow_dispatch:
+
+jobs:
+  Destroy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+      - name: Eliminar Automation
+        run: |
+          aws cloudformation delete-stack --stack-name Automation-Kevin-Diaz-Jesus-Criado
+          aws cloudformation wait stack-delete-complete --stack-name Automation-Kevin-Diaz-Jesus-Criado
+      - name: Eliminar ALB-ASG
+        run: |
+          aws cloudformation delete-stack --stack-name ALB-ASG-Kevin-Diaz-Jesus-Criado
+          aws cloudformation wait stack-delete-complete --stack-name ALB-ASG-Kevin-Diaz-Jesus-Criado
+      - name: Eliminar EC2
+        run: |
+          aws cloudformation delete-stack --stack-name EC2-Kevin-Diaz-Jesus-Criado
+          aws cloudformation wait stack-delete-complete --stack-name EC2-Kevin-Diaz-Jesus-Criado
+      - name: Eliminar SecurityGroups
+        run: |
+          aws cloudformation delete-stack --stack-name SecurityGroups-Kevin-Diaz-Jesus-Criado
+          aws cloudformation wait stack-delete-complete --stack-name SecurityGroups-Kevin-Diaz-Jesus-Criado
+      - name: Eliminar IAM
+        run: |
+          aws cloudformation delete-stack --stack-name IAM-Kevin-Diaz-Jesus-Criado
+          aws cloudformation wait stack-delete-complete --stack-name IAM-Kevin-Diaz-Jesus-Criado
+      - name: Vaciar bucket
+        run: |
+          B=$(aws cloudformation list-exports --query "Exports[?Name=='S3-Kevin-Diaz-Jesus-Criado-BucketName'].Value" --output text)
+          aws s3 rm "s3://$B" --recursive
+          for q in Versions DeleteMarkers; do
+            aws s3api list-object-versions --bucket "$B" --query "$q[].[Key,VersionId]" --output text |
+            while read -r k v; do
+              if [ -n "$v" ]; then aws s3api delete-object --bucket "$B" --key "$k" --version-id "$v"; fi
+            done
+          done
+      - name: Eliminar S3
+        run: |
+          aws cloudformation delete-stack --stack-name S3-Kevin-Diaz-Jesus-Criado
+          aws cloudformation wait stack-delete-complete --stack-name S3-Kevin-Diaz-Jesus-Criado
